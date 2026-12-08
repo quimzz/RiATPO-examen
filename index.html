@@ -352,13 +352,13 @@ function stats(){
       '<p class="muted">Пока нет неуспешных попыток.</p>')+'</section>'+
     '<section class="panel"><h2>Пробные экзамены</h2>'+(state.exams.length?'<ul class="list">'+
     state.exams.slice(-10).reverse().map(e=>'<li>'+dateLabel(e.date)+' · '+(e.mode==='quiz'?'Тест':'Самооценка')+' · '+e.correct+' / '+e.total+'</li>').join('')+'</ul>':
-    '<p class="muted">Пока нет завершённых экзаменов.</p>')+'</section>'+
-    '<section class="panel"><h2>Резервная копия прогресса</h2><p class="muted">Хранится в этом браузере. Экспорт пригодится для переноса в другой браузер или с локального файла на GitHub Pages.</p>'+
+    '<p class="muted">Пока нет завершённых экзаменов.</p>')+'</section>'+syncCard()+
+    '<section class="panel"><h2>Резервная копия прогресса</h2><p class="muted">Экспорт сохраняет отдельную резервную копию.</p>'+
     '<div class="actions">'+button('Экспорт JSON','data-action="export"')+button('Импорт JSON','data-action="import"')+'</div>'+
     '<input type="file" accept=".json,application/json" id="import-file" hidden>'+
     '<p id="import-status" class="formrow" role="status"></p><div id="import-confirm" hidden>'+
-    '<p>Заменить текущий прогресс данными из файла?</p><div class="actions">'+
-    button('Заменить прогресс','data-action="confirm-import"',true)+button('Отмена','data-action="cancel-import"')+'</div></div></section>';
+    '<p>'+(connection?'Объединить данные из файла с подключённым прогрессом?':'Заменить текущий прогресс данными из файла?')+'</p><div class="actions">'+
+    button(connection?'Объединить прогресс':'Заменить прогресс','data-action="confirm-import"',true)+button('Отмена','data-action="cancel-import"')+'</div></div></section>';
 }
 function shuffle(values){
   const result=[...values];
@@ -401,7 +401,8 @@ function logAttempt(q,correct){
   const box=correct?(old.due<=today?Math.min(old.box+1,intervals.length-1):old.box):0;
   state.records[q.id]={attempts:old.attempts+1,correct:old.correct+Number(correct),box,first:old.first<today?old.first:today,last:today,due:
     correct&&old.due>today?old.due:dateKey(new Date(),intervals[box])};
-  save();
+  trackSync({attempt:{id:q.id,record:state.records[q.id],success:correct}});
+  save();flushSoon();
 }
 function reviewAnswer(q,correct,response=''){
   const s=session;
@@ -424,7 +425,8 @@ function saveExam(){
   if(session.saved)return;
   state.exams.push({date:dateKey(),mode:session.mode,total:session.qs.length,correct:session.correct});
   state.exams=state.exams.slice(-500);
-  session.saved=true;save();
+  trackSync({exam:state.exams.at(-1)});
+  session.saved=true;save();flushSoon();
 }
 function renderSession(){
   const s=session;
@@ -558,7 +560,9 @@ main.addEventListener('submit',event=>{
   event.preventDefault();
   const id=event.target.id;
   const s=session;
-  if(id==='exam-form'){
+  if(id==='sync-form'){
+    void connectSync(document.querySelector('#sync-input').value.toLowerCase().replace(/[\s-]/g,''),false);
+  }else if(id==='exam-form'){
     const filter=document.querySelector('#exam-scope').value;
     const pool=questions.filter(q=>filter==='all'||(filter==='seen'&&studied(q))||q.group===Number(filter));
     const total=Number(document.querySelector('#size').value);
@@ -590,6 +594,7 @@ main.addEventListener('click',event=>{
   const target=event.target.closest('button');
   if(!target||target.disabled)return;
   const {action,mode,scope,choice}=target.dataset;
+  if(handleSyncAction(action))return;
   if(target.dataset.level!==undefined){
     level=Number(target.dataset.level);levels();focusMain();return;
   }
@@ -599,7 +604,13 @@ main.addEventListener('click',event=>{
   if(action==='import'){document.querySelector('#import-file').click();return}
   if(action==='confirm-import'||action==='cancel-import'){
     if(action==='confirm-import'&&pendingImport){
-      state=pendingImport;save();stats();
+      if(connection){
+        const data=studyData(state);
+        applyOperation(data,{seed:studyData(pendingImport)});
+        state={...state,...data};
+        trackSync({seed:studyData(pendingImport)});
+      }else state=pendingImport;
+      save();stats();flushSoon();
       document.querySelector('#import-status').textContent='Прогресс восстановлен.';
     }else document.querySelector('#import-confirm').hidden=true;
     pendingImport=null;return;
@@ -621,6 +632,209 @@ main.addEventListener('click',event=>{
     if(s.exam)advance();else{renderSession();focusMain()}
   }
 });
+const syncConfig={"url": "https://seftmnccsifbcfkmbndv.supabase.co", "key": "sb_publishable_WgoIJzSToaBF2wnZbd8T-A_KFy76_24"};
+const syncKey=key+'.sync';
+let connection=null;
+let syncBusy=false;
+let syncMessage='';
+let showSyncCode=false;
+
+function randomSyncCode(){
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+}
+function studyData(value){
+  const {records,exams}=value;
+  return {records,exams};
+}
+function syncCard(){
+  if(!syncConfig)return '';
+  const status=escape(syncMessage||(connection?'Устройство подключено.':'Подключите телефон и компьютер одним кодом.'));
+  return '<section class="panel"><h2>Синхронизация устройств</h2><p id="sync-status" role="status">'+status+'</p>'+
+    (connection?'<div class="actions">'+button(showSyncCode?'Скрыть код':'Показать код','data-action="sync-code"')+
+      (showSyncCode?button('Скопировать код','data-action="sync-copy"'):'')+button('Синхронизировать сейчас','data-action="sync-now"')+button('Отключить это устройство','data-action="sync-off"')+'</div>'+
+      (showSyncCode?'<p class="formrow"><code style="overflow-wrap:anywhere;user-select:all">'+escape(connection.code.match(/.{4}/g).join('-'))+'</code><br><span class="muted">У кого есть код, тот может читать и менять этот прогресс.</span></p>':''):
+    '<form id="sync-form" autocomplete="off"><label for="sync-input">Код с другого устройства</label>'+
+    '<input id="sync-input" name="sync-code" maxlength="60" spellcheck="false" autocapitalize="off" placeholder="Вставьте код">'+
+    '<div class="actions"><button type="submit">Подключить устройство</button>'+button('Создать код','data-action="sync-create"',true)+'</div></form>')+'</section>';
+}
+function syncStatus(message,refresh=false){
+  syncMessage=message;
+  const status=document.querySelector('#sync-status');
+  if(refresh&&activePage==='stats'&&!session)stats();
+  else if(status)status.textContent=message;
+}
+function persistConnection(){
+  localStorage.setItem(syncKey,JSON.stringify(connection));
+}
+function restoreConnection(){
+  if(!syncConfig)return;
+  try{
+    const saved=JSON.parse(localStorage.getItem(syncKey));
+    if(!saved||!isCode(saved.code)||!isCode(saved.device)||!Array.isArray(saved.pending)||
+       !Number.isSafeInteger(saved.serial))return;
+    connection=saved;
+    if(saved.local){
+      const restored=sanitize({version:1,theme:state.theme,...studyData(saved.local)});
+      state=restored;
+    }
+  }catch{}
+}
+function isCode(code){return typeof code==='string'&&/^[a-f0-9]{32}$/.test(code)}
+async function syncRequest(code,revision=null,data=null){
+  const response=await fetch(syncConfig.url+'/rest/v1/rpc/examquest_sync',{
+    method:'POST',headers:{apikey:syncConfig.key,'Content-Type':'application/json'},
+    body:JSON.stringify({sync_code:code,expected_revision:revision,next_data:data}),
+    signal:AbortSignal.timeout(10000),cache:'no-store'
+  });
+  if(!response.ok)throw new Error('sync');
+  return response.json();
+}
+function reconciledRecord(a,b){
+  if(!a)return b;
+  const latest=b.last>=a.last?b:a;
+  return {...latest,first:a.first<b.first?a.first:b.first,
+    attempts:Math.max(a.attempts,b.attempts),correct:Math.max(a.correct,b.correct)};
+}
+function combinedExams(previous,incoming){
+  const counts=new Map();
+  for(const entry of previous){
+    const id=JSON.stringify(entry);
+    counts.set(id,(counts.get(id)||0)+1);
+  }
+  const combined=[...previous];
+  for(const entry of incoming){
+    const id=JSON.stringify(entry);
+    if(counts.get(id)>0)counts.set(id,counts.get(id)-1);
+    else combined.push(entry);
+  }
+  return combined.sort((a,b)=>a.date.localeCompare(b.date)).slice(-500);
+}
+function applyOperation(data,operation){
+  if(operation.seed){
+    const seed=operation.seed;
+    for(const [id,r] of Object.entries(seed.records))data.records[id]=reconciledRecord(data.records[id],r);
+    data.exams=combinedExams(data.exams,seed.exams);
+  }
+  if(operation.attempt){
+    const {id,record,success}=operation.attempt;
+    const before=data.records[id];
+    const latest=before&&before.last>record.last?before:record;
+    data.records[id]={...latest,first:before&&before.first<record.first?before.first:record.first,
+      attempts:(before?.attempts||0)+1,correct:(before?.correct||0)+Number(success)};
+  }
+  if(operation.exam)data.exams=[...data.exams,operation.exam].sort((a,b)=>a.date.localeCompare(b.date)).slice(-500);
+}
+function trackSync(operation){
+  if(!connection)return;
+  connection.pending.push({...operation,serial:++connection.serial});
+  connection.local=studyData(state);
+  try{persistConnection()}catch{
+    syncStatus('Не удалось сохранить очередь синхронизации в этом браузере.');
+  }
+}
+function flushSoon(){
+  if(connection)void syncProgress();
+}
+function applyCloud(data){
+  state=sanitize({version:1,theme:state.theme,...studyData(data)});
+  connection.local=studyData(state);
+  persistConnection();
+  save();
+  if(!session)renderPage();
+}
+async function syncProgress(){
+  const target=connection;
+  if(!target||syncBusy)return;
+  if(!navigator.onLine){syncStatus('Нет интернета. Продолжайте заниматься, изменения отправятся после подключения.');return}
+  syncBusy=true;
+  try{
+    for(let i=0;i<5;i++){
+      const remote=await syncRequest(target.code);
+      if(connection!==target)return;
+      if(remote.status==='missing'){
+        syncStatus('Облачная копия недоступна. Прогресс остаётся на устройстве.');
+        return;
+      }
+      if(remote.status!=='current')throw new Error('read');
+      const data=remote.data;
+      if(!data?.applied||!Number.isSafeInteger(remote.revision))throw new Error('shape');
+      const cutoff=data.applied[target.device]||0;
+      const pending=target.pending.filter(op=>op.serial>cutoff);
+      const upto=pending.at(-1)?.serial||cutoff;
+      if(pending.length){
+        for(const operation of pending)applyOperation(data,operation);
+        data.applied[target.device]=upto;
+        const result=await syncRequest(target.code,remote.revision,data);
+        if(connection!==target)return;
+        if(result.status==='current')continue;
+        if(result.status!=='saved')throw new Error('write');
+      }
+      const queued=target.pending.length;
+      target.pending=target.pending.filter(op=>op.serial>upto);
+      for(const operation of target.pending)applyOperation(data,operation);
+      const changed=JSON.stringify(studyData(state))!==JSON.stringify(studyData(data));
+      if(changed||queued!==target.pending.length)applyCloud(data);
+      syncStatus('Прогресс синхронизирован.');
+      return;
+    }
+    throw new Error('contention');
+  }catch{
+    if(connection===target)syncStatus('Связь с хранилищем прервалась. Попробуем снова автоматически.');
+  }finally{syncBusy=false}
+}
+async function connectSync(code,create){
+  if(!syncConfig||syncBusy||connection)return;
+  if(!isCode(code)){syncStatus('Проверьте код. В нём 32 символа без учёта дефисов.');return}
+  syncBusy=true;
+  syncStatus('Подключаем устройство…');
+  let ready=false;
+  try{
+    const device=randomSyncCode();
+    const remote=create?await syncRequest(code,0,{...studyData(state),applied:{}}):await syncRequest(code);
+    if(remote.status!==(create?'saved':'current')){
+      syncStatus(create?'Не удалось создать код. Попробуйте ещё раз.':'Код не найден. Проверьте его на первом устройстве.');
+      return;
+    }
+    connection={device,code,serial:0,pending:[],local:studyData(state)};
+    if(!create)trackSync({seed:studyData(state)});
+    persistConnection();
+    showSyncCode=create;
+    syncStatus('Устройство подключено.',true);
+    ready=true;
+  }catch{
+    connection=null;
+    syncStatus('Не удалось подключиться. Проверьте интернет и повторите попытку.');
+  }finally{syncBusy=false}
+  if(ready)await syncProgress();
+}
+function handleSyncAction(action){
+  if(!action?.startsWith('sync-'))return false;
+  if(action==='sync-create')void connectSync(randomSyncCode(),true);
+  if(action==='sync-now')void syncProgress();
+  if(action==='sync-copy'&&connection){
+    const code=connection.code.match(/.{4}/g).join('-');
+    navigator.clipboard.writeText(code).then(()=>syncStatus('Код скопирован.')).catch(()=>syncStatus('Выделите и скопируйте код вручную.'));
+  }
+  if(action==='sync-code'){showSyncCode=!showSyncCode;stats()}
+  if(action==='sync-off'){
+    if(connection?.pending.length){
+      syncStatus('Сначала дождитесь отправки изменений, чтобы они появились на другом устройстве.');
+      return true;
+    }
+    connection=null;localStorage.removeItem(syncKey);showSyncCode=false;
+    syncStatus('Это устройство отключено. Локальный прогресс сохранён.',true);
+  }
+  return true;
+}
+if(syncConfig){
+  restoreConnection();
+  setInterval(()=>{if(!document.hidden)flushSoon()},15000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushSoon()});
+  window.addEventListener('online',flushSoon);
+  window.addEventListener('focus',flushSoon);
+  setTimeout(flushSoon,0);
+}
+
 chrome();
 renderPage();
 </script>
