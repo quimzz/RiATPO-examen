@@ -326,12 +326,24 @@ function bankResults(){
 function exam(){
   main.innerHTML=heading('Пробный экзамен','Ответы и разбор появятся после завершения.')+
     '<section class="panel"><h2>Настройки</h2><form id="exam-form"><div class="actions">'+
-    '<div><label for="size">Вопросов</label><select id="size"><option>10</option><option selected>20</option><option>30</option><option>50</option><option>300</option></select></div>'+
+    '<div><label for="size">Количество вопросов</label><input id="size" aria-describedby="exam-limit" type="number" inputmode="numeric" min="1" max="300" step="1" value="20" required></div>'+
     '<div><label for="format">Формат</label><select id="format"><option value="quiz">Выбор ответа</option><option value="written">Развёрнутый ответ</option></select></div>'+
     '<div><label for="exam-scope">Темы</label><select id="exam-scope"><option value="all">Все вопросы</option><option value="seen">Только пройденные</option>'+
     topics.map((t,i)=>'<option value="'+(i+1)+'">'+escape(t)+'</option>').join('')+'</select></div></div>'+
-    '<p class="formrow muted">В открытом формате после завершения сравните ответы с материалом и оцените себя.</p>'+
+    '<p id="exam-limit" class="formrow muted">Доступно 300 вопросов.</p><p class="muted">В открытом формате после завершения сравните ответы с материалом и оцените себя.</p>'+
     '<div class="actions"><button type="submit" class="primary">Начать экзамен</button></div><p id="exam-error" role="status" class="bad formrow"></p></form></section>';
+}
+function examPool(filter){
+  return questions.filter(q=>filter==='all'||(filter==='seen'&&studied(q))||q.group===Number(filter));
+}
+function updateExamLimit(){
+  const count=examPool(document.querySelector('#exam-scope').value).length;
+  const size=document.querySelector('#size');
+  size.max=String(Math.max(1,count));
+  if(count&&Number(size.value)>count)size.value=String(count);
+  document.querySelector('#exam-limit').textContent=count?'Доступно вопросов · '+count:'В этой группе пока нет вопросов. Выберите другую группу.';
+  document.querySelector('#exam-form button[type=submit]').disabled=!count;
+  document.querySelector('#exam-error').textContent='';
 }
 function stats(){
   const records=Object.values(state.records);
@@ -549,6 +561,7 @@ main.addEventListener('input',event=>{
 main.addEventListener('change',event=>{
   const input=event.target;
   if(input.id==='topic'){bankFilter=input.value;bankResults()}
+  if(input.id==='exam-scope')updateExamLimit();
   if(input.id==='import-file'){
     readProgress(input.files[0]);input.value='';
   }
@@ -564,10 +577,10 @@ main.addEventListener('submit',event=>{
     void connectSync(document.querySelector('#sync-input').value.toLowerCase().replace(/[\s-]/g,''),false);
   }else if(id==='exam-form'){
     const filter=document.querySelector('#exam-scope').value;
-    const pool=questions.filter(q=>filter==='all'||(filter==='seen'&&studied(q))||q.group===Number(filter));
+    const pool=examPool(filter);
     const total=Number(document.querySelector('#size').value);
-    if(pool.length<total){
-      document.querySelector('#exam-error').textContent='В выбранной группе '+pool.length+' вопросов. Уменьшите объём или выберите больше тем.';
+    if(!Number.isInteger(total)||total<1||total>pool.length){
+      document.querySelector('#exam-error').textContent=pool.length?'Введите целое число от 1 до '+pool.length+'.':'В этой группе пока нет вопросов.';
       return;
     }
     startSession(document.querySelector('#format').value,shuffle(pool).slice(0,total),true);
